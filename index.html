@@ -246,7 +246,7 @@ function route() {
     $('#app').innerHTML = `<div class="wrap"><div class="card"><h3>担当店舗が未設定です</h3><p class="muted">管理者に担当店舗の設定を依頼してください。</p></div></div>`;
     return;
   }
-  if (S.hq) { S.tab = 'admin'; renderTabs(); return go('admin'); }
+  if (S.hq) { S.tab = S.tab === 'move' && me.profile.mover ? 'move' : 'admin'; renderTabs(); return go(S.tab); }
   S.store = S.store || kv.get('store') || me.profile.stores[0];
   if (me.profile.stores.indexOf(S.store) < 0) S.store = me.profile.stores[0];
   S.shiftStore = S.shiftStore || S.store;
@@ -297,6 +297,7 @@ async function doRegister() {
 /* ---------- タブ ---------- */
 function renderTabs() {
   const t = S.hq ? [] : [['punch', '⏱', '打刻'], ['shift', '📅', 'シフト'], ['hist', '📋', '履歴']];
+  if (S.me.profile.mover) t.splice(S.hq ? 0 : 1, 0, ['move', '🚗', '移動']);   // 社員の移動記録
   if (S.me.profile.role === 'admin') t.push(['admin', '🛠', '管理']);
   $('#tabs').innerHTML = t.map(([k, ic, l]) => `<button data-k="${k}" onclick="go('${k}')"><span class="ic">${ic}</span>${l}<span class="badge hide" id="bd_${k}"></span></button>`).join('');
   $('#tabs').classList.remove('hide');
@@ -306,7 +307,8 @@ function go(tab) {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.k === tab));
   $('#app').innerHTML = '<div class="wrap"></div>';
   if (tab === 'shift') S.ym = openYm();
-  ({ punch: loadPunch, shift: loadShift, hist: loadHist, admin: loadAdmin })[tab]();
+  if (tab === 'move') S.mym = S.mym || ymOf(new Date());
+  ({ punch: loadPunch, shift: loadShift, hist: loadHist, admin: loadAdmin, move: loadMove })[tab]();
   window.scrollTo(0, 0);
 }
 
@@ -321,6 +323,7 @@ function renderPunch() {
     ? `<div class="seg" style="margin-bottom:12px">${me.stores.map(s => `<button class="${s === S.store ? 'on' : ''}" onclick="pickStore('${esc(s)}')">${esc(s)}</button>`).join('')}</div>`
     : `<div class="muted" style="margin-bottom:8px">店舗：<b>${esc(S.store)}</b></div>`;
   const inDone = !!st.inTime, outDone = !!st.outTime;
+  const noCheck = (cfg.noCheck || []).includes(S.store);
   const others = h.stores.filter(x => x.store !== S.store && (x.inTime || x.outTime));
   $('#app').innerHTML = `<div class="wrap">
     ${storeSel}
@@ -335,7 +338,7 @@ function renderPunch() {
       ${st.todayShift.length ? `<div class="muted" style="margin-top:6px">今日のシフト：${st.todayShift.map(esc).join('・')}</div>` : `<div class="muted" style="margin-top:6px">今日この店舗の確定シフトはありません</div>`}
     </div>
 
-    <div class="card ${inDone && !outDone ? '' : 'hide'}">
+    <div class="card ${inDone && !outDone && !noCheck ? '' : 'hide'}">
       <h3>清掃チェック（退勤前に）</h3>
       <div class="checks">${cfg.checklist.map(c => `<div class="ci ${S.checks[c] ? 'on' : ''}" onclick="tgCheck('${esc(c)}')"><i>${S.checks[c] ? '✅' : '⬜'}</i>${esc(c)}</div>`).join('')}</div>
       <div class="muted">${Object.values(S.checks).filter(Boolean).length} / ${cfg.checklist.length} 完了</div>
@@ -364,8 +367,9 @@ function getPos() {
 }
 async function punch(type) {
   const cfg = S.me.config;
-  const checks = cfg.checklist.filter(c => S.checks[c]);
-  if (type === '退勤' && checks.length < cfg.checklist.length) {
+  const noCheck = (cfg.noCheck || []).includes(S.store);
+  const checks = noCheck ? [] : cfg.checklist.filter(c => S.checks[c]);
+  if (type === '退勤' && !noCheck && checks.length < cfg.checklist.length) {
     if (!confirm(`清掃チェックが ${checks.length}/${cfg.checklist.length} です。このまま退勤しますか？`)) return;
   }
   if (!confirm(`${S.store}\n${type}を記録します`)) return;
@@ -532,7 +536,7 @@ function attRows() {
     if (o.dist >= (S.me.config.geoRadius || 200)) f.push('店舗外');
     o.flags = f;
     o.checks = o.outP ? o.outP.checks : '';
-    o.checkNg = o.outP && o.outP.kind === 'LIFF' && (o.checks ? o.checks.split('、').length : 0) < S.me.config.checklist.length;
+    o.checkNg = o.outP && o.outP.kind === 'LIFF' && !(S.me.config.noCheck || []).includes(o.store) && (o.checks ? o.checks.split('、').length : 0) < S.me.config.checklist.length;
     if (o.checkNg) f.push('チェック不足');
     return o;
   });
@@ -561,15 +565,16 @@ function renderAdmin() {
   const pendFix = a.fixes.filter(f => f.status === '申請中').length;
   const bd = $('#bd_admin'); if (bd) { bd.textContent = pendStaff + pendFix; bd.classList.toggle('hide', !(pendStaff + pendFix)); }
   const tabs = [['dash', '今日'], ['shift', 'シフト表'], ['att', '勤怠'], ['sum', '集計'], ['req', '承認' + (pendStaff + pendFix ? `(${pendStaff + pendFix})` : '')], ['staff', 'スタッフ']];
+  if (a.staff.some(s => s.mover) || (a.moves || []).length) tabs.splice(4, 0, ['move', '移動km']);
   const ymBar = S.aTab === 'dash' || S.aTab === 'req' || S.aTab === 'staff' ? '' :
     `<button class="btn ghost sm" onclick="S.aym=addYm(S.aym,-1);loadAdmin()">◀</button><b>${ymLabel(S.aym)}</b><button class="btn ghost sm" onclick="S.aym=addYm(S.aym,1);loadAdmin()">▶</button>`;
   const storeSel = `<select onchange="S.aStore=this.value;renderAdmin()"><option value="">全店舗</option>${a.stores.map(s => `<option ${s === S.aStore ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`;
   $('#app').innerHTML = `<div class="wrap wide">
     <div class="seg" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${S.aTab === k ? 'on' : ''}" onclick="S.aTab='${k}';renderAdmin()">${l}</button>`).join('')}</div>
-    <div class="filters">${ymBar}${S.aTab !== 'req' ? storeSel : ''}<span id="aExtra" style="display:contents"></span>
+    <div class="filters">${ymBar}${S.aTab !== 'req' && S.aTab !== 'move' ? storeSel : ''}<span id="aExtra" style="display:contents"></span>
       <button class="btn ghost sm" style="margin-left:auto" onclick="loadAdmin()">↻ 更新</button></div>
     <div id="aBody"></div></div>`;
-  ({ dash: aDash, shift: aShift, att: aAtt, sum: aSum, req: aReq, staff: aStaff })[S.aTab]();
+  ({ dash: aDash, shift: aShift, att: aAtt, sum: aSum, req: aReq, staff: aStaff, move: aMove })[S.aTab]();
 }
 
 /* ---------- 今日 ---------- */
@@ -759,7 +764,7 @@ function aReq() {
 }
 async function quickApprove(row) {
   const s = A().staff.find(x => x.row === row);
-  toast(await api('adminSaveStaff', { row, name: s.name, stores: s.stores, role: s.role, status: '承認' })); loadAdmin();
+  toast(await api('adminSaveStaff', { row, name: s.name, stores: s.stores, role: s.role, mover: s.mover, status: '承認' })); loadAdmin();
 }
 async function decideFix(id, decision) { toast(await api('adminDecideFix', { id, decision })); loadAdmin(); }
 
@@ -775,7 +780,7 @@ function aStaff() {
     ${nStop ? `<label class="muted" style="display:flex;align-items:center;gap:4px"><input type="checkbox" style="width:auto" ${S.showStopped ? 'checked' : ''} onchange="S.showStopped=this.checked;renderAdmin()">停止中（退職）も表示（${nStop}名）</label>` : ''}`;
   $('#aBody').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>氏名</th><th>店舗</th><th>状態</th><th>権限</th><th>LINE</th><th>登録日</th></tr></thead>
     <tbody>${rows.map(s => `<tr onclick="staffForm(${s.row})"><td><b>${esc(s.name)}</b></td><td>${s.stores.length ? esc(s.stores.join('・')) : '<span class="muted">本部（店舗なし）</span>'}</td><td>${chip(s.status)}</td>
-      <td>${s.role === 'admin' ? '<span class="chip c-blue">管理者</span>' : 'スタッフ'}</td><td class="muted">${s.userId ? esc(s.lineName || '連携済') : '未連携'}</td><td class="muted">${esc(s.registered)}</td></tr>`).join('')}</tbody></table></div>
+      <td>${s.role === 'admin' ? '<span class="chip c-blue">管理者</span>' : 'スタッフ'}${s.mover ? ' <span class="chip c-ok">移動</span>' : ''}</td><td class="muted">${s.userId ? esc(s.lineName || '連携済') : '未連携'}</td><td class="muted">${esc(s.registered)}</td></tr>`).join('')}</tbody></table></div>
     <p class="muted">「未連携」の人には LIFF のURLを送って登録してもらう → 承認タブで承認</p>`;
 }
 function staffForm(row) {
@@ -787,15 +792,162 @@ function staffForm(row) {
     <div id="sfStopBox" class="${s.status === '停止' && row ? '' : 'hide'}" style="background:#fdecea;border-radius:8px;padding:8px 10px;margin-top:8px;font-size:13px">
       停止にすると：アプリが開けなくなる／登録画面の名前一覧から消える／シフト表・打刻入力に出なくなる。過去の打刻・集計は残る。
       ${row ? `<label style="margin-top:6px"><input type="checkbox" id="sfDrop" style="width:auto" checked> 明日以降のシフトも削除する</label>` : ''}</div>
+    <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="sfMover" style="width:auto" ${s.mover ? 'checked' : ''}> 移動記録を使う（社員の移動距離km）</label>
     <label>権限</label><select id="sfRole"><option value="staff">スタッフ</option><option value="admin" ${s.role === 'admin' ? 'selected' : ''}>管理者</option></select>
     ${row && s.userId && s.name !== S.me.profile.name ? `<label><input type="checkbox" id="sfUnlink" style="width:auto"> LINE連携を解除する（機種変更・別人の誤登録時）</label>` : ''}
     <div class="btns" style="margin-top:14px"><button class="btn ghost" onclick="modal('')">やめる</button><button class="btn" onclick="saveStaff(${row || 0})">保存</button></div>`);
 }
 async function saveStaff(row) {
   const p = { row: row || null, name: $('#sfName').value.trim(), stores: [...document.querySelectorAll('#sfStores .ci.on')].map(x => x.dataset.v),
-    status: $('#sfStatus').value, role: $('#sfRole').value, unlink: !!($('#sfUnlink') && $('#sfUnlink').checked),
+    status: $('#sfStatus').value, role: $('#sfRole').value, mover: $('#sfMover').checked, unlink: !!($('#sfUnlink') && $('#sfUnlink').checked),
     dropFuture: !!($('#sfDrop') && $('#sfDrop').checked) };
   toast(await api('adminSaveStaff', p)); modal(''); loadAdmin();
+}
+
+/* =========================================================
+ * 社員：移動記録（出発／到着 → Googleマップの道路距離km）
+ * =======================================================*/
+// 移動記録の並び：日付→時刻→記録順（同じ分に押しても順番が崩れない）
+const mvOrder = (p, q) => (p.date + p.time).localeCompare(q.date + q.time) || p.row - q.row;
+const kmf = v => (Math.round((Number(v) || 0) * 10) / 10).toFixed(1);
+async function loadMove() { S.mv = await api('myMoves', { ym: S.mym }); renderMove(); }
+function renderMove() {
+  const m = S.mv, today = m.today, ms = m.moves.slice().sort(mvOrder);   // 手入力の行も時刻順に
+  const tds = ms.filter(x => x.date === today);
+  const dayKm = tds.reduce((s, x) => s + (Number(x.km) || 0), 0), monKm = ms.reduce((s, x) => s + (Number(x.km) || 0), 0);
+  const started = tds.length > 0;
+  const isThisMonth = S.mym === ymOf(new Date());
+  const days = [...new Set(ms.map(x => x.date))].sort().reverse();
+  const legRow = x => `<div class="it"><div><b>${esc(x.time)}</b>　${x.type === '出発' ? '🚩 ' : '📍 '}${esc(x.place)}${x.highway ? ' <span class="chip c-blue">高速</span>' : ''}
+      ${x.note ? `<br><span class="muted" style="color:var(--yellow)">${esc(x.note)}</span>` : ''}</div>
+      <div style="text-align:right">${x.km !== '' ? `<b>${kmf(x.km)}</b> km` : x.url || x.note ? '<span class="chip c-yet">未計算</span>' : `<span class="muted">${esc(x.type)}</span>`}
+      ${x.url ? `<br><a href="${esc(x.url)}" target="_blank" class="muted">経路</a>` : ''}</div></div>`;
+  $('#app').innerHTML = `<div class="wrap">
+    ${isThisMonth ? `<div class="card">
+      <div class="row"><h3 style="margin:0">今日 ${dLabel(today)}</h3><span class="chip ${started ? 'c-blue' : 'c-yet'}">${started ? '移動中' : '未出発'}</span></div>
+      <div class="list" style="margin-top:6px">${tds.map(legRow).join('') || '<div class="muted">まだ記録がありません。最初の場所で「出発」を押してください</div>'}</div>
+      <div class="row" style="margin-top:8px"><span class="muted">今日の合計</span><b style="font-size:20px">${kmf(dayKm)} km</b></div>
+    </div>
+    <div class="card">
+      <label style="margin-top:0">場所</label>
+      <select id="mvPl" onchange="$('#mvFreeBox').classList.toggle('hide',this.value!=='__free')">
+        <option value="">📍 今いる場所（GPSで自動）</option>
+        ${(S.me.config.places || []).map(p => `<option>${esc(p)}</option>`).join('')}
+        <option value="__free">その他（住所・施設名を入力）</option></select>
+      <div id="mvFreeBox" class="hide"><input id="mvFree" style="margin-top:8px" placeholder="例：北九州市八幡西区黒崎3-15-3、○○銀行黒崎支店"></div>
+      ${started ? `<label>前の場所（${esc(tds[tds.length - 1].place)}）からここまで</label>
+        <div class="seg" id="mvRoad"><button data-v="0" onclick="pickRoad(this)">🚗 下道</button><button data-v="1" onclick="pickRoad(this)">🛣 都市高速</button></div>` : ''}
+    </div>
+    <div class="btns">
+      <button class="btn punch" onclick="moveRec('出発')">出発<small>ここから出る</small></button>
+      <button class="btn green punch" onclick="moveRec('到着')">到着<small>ここに着いた</small></button>
+    </div>
+    <p class="muted" style="text-align:center">出発・到着どちらを押してもOK。前の記録の場所からの距離を<br>Googleマップの車の道路距離で自動計算します</p>` : ''}
+
+    <div class="card"><div class="cal-head"><button class="btn ghost sm" onclick="S.mym=addYm(S.mym,-1);loadMove()">◀</button><b>${ymLabel(S.mym)}</b><button class="btn ghost sm" onclick="S.mym=addYm(S.mym,1);loadMove()">▶</button></div>
+      <div class="kpis" style="margin-bottom:0"><div class="kpi"><div class="v">${kmf(monKm)}</div><div class="l">今月の合計km</div></div><div class="kpi"><div class="v">${days.length}</div><div class="l">移動した日数</div></div></div>
+    </div>
+    ${days.filter(d => !(isThisMonth && d === today)).map(d => {
+      const xs = ms.filter(x => x.date === d);
+      return `<div class="card"><div class="row"><h3 style="margin:0">${dLabel(d)}</h3><b>${kmf(xs.reduce((s, x) => s + (Number(x.km) || 0), 0))} km</b></div><div class="list">${xs.map(legRow).join('')}</div></div>`;
+    }).join('')}
+    <p class="muted" style="text-align:center">押し忘れ・距離の間違いは管理者に連絡（管理画面で直せます）</p>
+  </div>`;
+}
+function getPosHi() {
+  return new Promise(r => {
+    if (!navigator.geolocation) return r({});
+    navigator.geolocation.getCurrentPosition(p => r({ lat: p.coords.latitude.toFixed(6), lng: p.coords.longitude.toFixed(6) }), () => r({}), { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+  });
+}
+// 下道／都市高速の2択（毎回どちらかを選ぶ。画面を描き直さずにボタンだけ切り替える）
+function pickRoad(b) { b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); }
+async function moveRec(type) {
+  const sel = $('#mvPl').value, place = sel === '__free' ? $('#mvFree').value.trim() : sel;
+  if (sel === '__free' && !place) return toast('場所（住所・施設名）を入力してください', true);
+  const road = $('#mvRoad .on'), tds = S.mv.moves.filter(x => x.date === S.mv.today).sort(mvOrder), last = tds[tds.length - 1];
+  // 前の記録がある時は「下道／都市高速」の選択が必須（同じ場所を選んで押す時＝0kmは不要）
+  if (last && !road && !(place && place === last.place)) return toast('「下道」か「都市高速」を選んでください', true);
+  const hw = !!road && road.dataset.v === '1';
+  if (!confirm(`${place || '今いる場所（GPS）'}\n${type}を記録します${last ? (hw ? '（都市高速）' : '（下道）') : ''}`)) return;
+  loading(true);
+  const pos = place ? {} : DEMO ? { lat: 33.85, lng: 130.75 } : await getPosHi();
+  try {
+    if (!place && !pos.lat) throw new Error('位置情報が取れませんでした。位置情報をオンにするか、場所を一覧から選んでください');
+    const r = await api('move', { type, highway: hw, place, ...pos }, true);
+    toast((r.duplicated ? '⚠ ' : '✅ ') + r.message, r.duplicated);
+    S.mym = ymOf(new Date());
+    S.mv = await api('myMoves', { ym: S.mym }, true); renderMove();
+  } catch (e) { toast(e.message, true); } finally { loading(false); }
+}
+
+/* ---------- 管理：移動km ---------- */
+function aMove() {
+  const a = A(), mv = (a.moves || []).filter(x => !S.aStaff || x.staff === S.aStaff);
+  const movers = [...new Set(a.staff.filter(s => s.mover).map(s => s.name).concat((a.moves || []).map(x => x.staff)))];
+  const per = movers.map(n => { const xs = (a.moves || []).filter(x => x.staff === n);
+    return { n, km: xs.reduce((s, x) => s + (Number(x.km) || 0), 0), days: new Set(xs.map(x => x.date)).size, legs: xs.filter(x => x.km !== '').length,
+      hw: xs.filter(x => x.highway).length, ng: xs.filter(x => x.km === '' && (x.url || x.note)).length }; });
+  $('#aExtra').innerHTML = `<select onchange="S.aStaff=this.value;renderAdmin()"><option value="">全員</option>${movers.map(n => `<option ${n === S.aStaff ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+    <button class="btn ghost sm" onclick="moveAddForm()">＋区間を追加</button>
+    <button class="btn ghost sm" onclick="dlMoveCsv()">CSV（精算用）</button>`;
+  const days = [...new Set(mv.map(x => x.date + '|' + x.staff))].sort();
+  $('#aBody').innerHTML = `
+    <div class="kpis">${per.filter(p => !S.aStaff || p.n === S.aStaff).map(p => `<div class="kpi" onclick="S.aStaff='${esc(p.n)}';renderAdmin()"><div class="v">${kmf(p.km)}<small style="font-size:13px"> km</small></div>
+      <div class="l">${esc(p.n)}｜${p.days}日・${p.legs}区間${p.hw ? `・高速${p.hw}` : ''}${p.ng ? `・<span style="color:var(--red)">未計算${p.ng}</span>` : ''}</div></div>`).join('') || '<div class="muted">移動記録の対象者がいません（スタッフ編集で「移動記録を使う」にチェック）</div>'}</div>
+    <div class="muted" style="margin-bottom:6px">行をタップでkm・場所を修正／削除。距離はGoogleマップの道路距離（高速○＝高速を使うルート）</div>
+    <div class="tbl-wrap"><table><thead><tr><th>日付</th><th>スタッフ</th><th>時刻</th><th>区間</th><th>高速</th><th class="num">km</th><th>経路</th><th>区分</th></tr></thead><tbody>
+    ${days.map(k => { const [d, n] = k.split('|'); const xs = mv.filter(x => x.date === d && x.staff === n).sort(mvOrder);
+      return xs.map((x, i) => `<tr class="${i > 0 && x.km === '' ? 'bad' : ''}" onclick="moveEditForm(${x.row})"><td>${i ? '' : dLabel(d)}</td><td>${i ? '' : esc(n)}</td><td>${esc(x.time)}</td>
+        <td>${i === 0 ? (x.type === '出発' ? '🚩 ' : '📍 ') + esc(x.place) : `${esc(xs[i - 1].place)} → <b>${esc(x.place)}</b>`}${x.note ? `<br><span class="muted">${esc(x.note)}</span>` : ''}</td>
+        <td>${x.highway ? '○' : ''}</td><td class="num">${i === 0 && x.km === '' ? '' : x.km === '' ? '<span class="chip c-ng">未計算</span>' : kmf(x.km)}</td>
+        <td>${x.url ? `<a href="${esc(x.url)}" target="_blank" onclick="event.stopPropagation()">地図</a>` : ''}</td><td class="muted">${esc(x.kind)}</td></tr>`).join('')
+        + `<tr class="tot"><td></td><td></td><td></td><td class="muted">${dLabel(d)} 計</td><td></td><td class="num"><b>${kmf(xs.reduce((s, x) => s + (Number(x.km) || 0), 0))}</b></td><td></td><td></td></tr>`; }).join('')
+      || '<tr><td colspan="8" class="muted">データなし</td></tr>'}</tbody></table></div>`;
+}
+function moveEditForm(row) {
+  const x = A().moves.find(m => m.row === row);
+  modal(`<h3>移動記録の修正</h3><div class="muted">${esc(x.staff)}　${dLabel(x.date)} ${esc(x.time)}　${esc(x.type)}</div>
+    <label>場所</label><input id="meP" value="${esc(x.place)}">
+    ${x.km !== '' || x.url || x.note ? `<label>区間km（前の地点からの道路距離）</label><input id="meK" type="number" step="0.1" inputmode="decimal" value="${x.km}">
+    <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="meH" style="width:auto" ${x.highway ? 'checked' : ''}> 都市高速を使った</label>` : ''}
+    ${x.url ? `<p><a href="${esc(x.url)}" target="_blank">Googleマップで経路を確認</a></p>` : ''}
+    <div class="btns" style="margin-top:14px"><button class="btn red" onclick="moveDel(${row})">削除</button><button class="btn ghost" onclick="modal('')">やめる</button><button class="btn" onclick="moveSave(${row})">保存</button></div>`);
+}
+async function moveSave(row) {
+  const x = A().moves.find(m => m.row === row);
+  toast(await api('adminMoveEdit', { row, staff: x.staff, date: x.date, place: $('#meP').value, km: $('#meK') ? $('#meK').value : '', highway: !!($('#meH') && $('#meH').checked) }));
+  modal(''); loadAdmin();
+}
+async function moveDel(row) {
+  const x = A().moves.find(m => m.row === row);
+  if (!confirm(`${dLabel(x.date)} ${x.time} ${x.place} の記録を削除します`)) return;
+  toast(await api('adminMoveEdit', { row, staff: x.staff, date: x.date, delete: true })); modal(''); loadAdmin();
+}
+function moveAddForm() {
+  const a = A(), movers = a.staff.filter(s => s.mover && s.status !== '停止').map(s => s.name);
+  if (!movers.length) return toast('移動記録の対象者がいません', true);
+  modal(`<h3>区間を手で追加（押し忘れ）</h3>
+    <label>スタッフ</label><select id="maS">${movers.map(n => `<option ${n === S.aStaff ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+    <label>日付</label><input type="date" id="maD" value="${a.today.replace(/\//g, '-')}">
+    <label>時刻</label><input type="time" id="maT">
+    <label>種別</label><select id="maY" ><option>到着</option><option>出発</option></select>
+    <label>場所</label><input id="maP" list="maPl" placeholder="例：DSP相生店、銀行">
+    <datalist id="maPl">${['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'].map(p => `<option value="${p}">`).join('')}</datalist>
+    <div id="maKbox"><label>区間km（前の地点から。Googleマップで調べた道路距離。その日最初の出発は空欄）</label><input id="maK" type="number" step="0.1" inputmode="decimal">
+    <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="maH" style="width:auto"> 都市高速を使った</label></div>
+    <div class="btns" style="margin-top:14px"><button class="btn ghost" onclick="modal('')">やめる</button><button class="btn" onclick="moveAdd()">追加</button></div>`);
+}
+async function moveAdd() {
+  toast(await api('adminMoveAdd', { staff: $('#maS').value, date: $('#maD').value.replace(/-/g, '/'), time: $('#maT').value, type: $('#maY').value,
+    place: $('#maP').value.trim(), km: $('#maK').value, highway: $('#maH').checked }));
+  modal(''); loadAdmin();
+}
+function dlMoveCsv() {
+  const a = A(), mv = (a.moves || []).filter(x => !S.aStaff || x.staff === S.aStaff).slice().sort((x, y) => x.staff.localeCompare(y.staff) || mvOrder(x, y));
+  csv(`移動距離_${S.aym}.csv`, ['対象月', '日付', 'スタッフ', '時刻', '種別', '出発地', '到着地', '高速', '区間km', '区分', '経路URL'],
+    mv.map((x, i) => { const prev = mv[i - 1] && mv[i - 1].staff === x.staff && mv[i - 1].date === x.date ? mv[i - 1].place : '';
+      return [S.aym, x.date, x.staff, x.time, x.type, prev, x.place, x.highway ? '○' : '', x.km, x.kind, x.url]; }));
 }
 
 /* ---------- CSV ---------- */
@@ -827,9 +979,9 @@ function dlShiftCsv() {
  * デモモード（端末内のダミーデータ。本番では使われない）
  * =======================================================*/
 const Demo = (() => {
-  const STORES = ['下到津店', '長府店', '星ヶ丘店', '水巻町店', '頓野店', '曽根店', '白銀店', '宗像店', '中間店', '熊本町店'];
+  const STORES = ['下到津店', '長府店', '星ヶ丘店', '水巻町店', '頓野店', '曽根店', '白銀店', '宗像店', '中間店', '熊本町店', 'DSP相生店'];
   const GEO = { '下到津店': [33.879951, 130.856689], '長府店': [34.009048, 130.992157], '星ヶ丘店': [33.774166, 130.748566], '水巻町店': [33.851006, 130.694839],
-    '頓野店': [33.753258, 130.749222], '曽根店': [33.845432, 130.945541], '白銀店': [33.870144, 130.874329], '宗像店': [33.792377, 130.530365], '中間店': [33.829113, 130.710190], '熊本町店': [33.868176, 130.890045] };
+    '頓野店': [33.753258, 130.749222], '曽根店': [33.845432, 130.945541], '白銀店': [33.870144, 130.874329], '宗像店': [33.792377, 130.530365], '中間店': [33.829113, 130.710190], '熊本町店': [33.868176, 130.890045], 'DSP相生店': [33.851406, 130.752228] };
   const CHECK = ['洗濯槽', '床・排水溝', 'ゴミ回収', '外観・駐車場', '備品確認'];
   const today = ds(new Date()), ym = ymOf(new Date()), pre = ym.replace('-', '/') + '/';
   const role = new URLSearchParams(location.search).get('role') || 'admin';
@@ -842,8 +994,9 @@ const Demo = (() => {
       ['スタッフH', ['長府店'], 'U7', '承認', 'staff'], ['スタッフI', ['星ヶ丘店'], 'U8', '承認', 'staff'], ['スタッフJ', ['白銀店'], 'U9', '承認', 'staff'],
       ['スタッフK', ['白銀店'], 'U10', '承認', 'staff'], ['スタッフL', ['曽根店'], 'U11', '承認', 'staff'], ['スタッフM', ['下到津店'], 'U12', '承認', 'staff'],
       ['スタッフN', ['水巻町店'], 'U13', '承認', 'staff'], ['スタッフO', ['頓野店'], 'U14', '承認', 'staff'], ['スタッフP', ['宗像店'], 'U15', '承認', 'staff'],
-      ['スタッフQ', ['宗像店'], 'U16', '承認', 'staff'], ['スタッフR', ['熊本町店'], 'U17', '承認', 'staff']
-    ].map((s, i) => ({ row: i + 2, name: s[0], stores: s[1], userId: s[2], lineName: s[2] ? s[0].split(' ')[0] : '', status: s[3], role: s[4], registered: '2026/09/2' + (i % 9) })),
+      ['スタッフQ', ['宗像店'], 'U16', '承認', 'staff'], ['スタッフR', ['DSP相生店'], 'U17', '承認', 'staff', 1]
+    ].map((s, i) => ({ row: i + 2, name: s[0], stores: s[1], userId: s[2], lineName: s[2] ? s[0].split(' ')[0] : '', status: s[3], role: s[4], mover: !!s[5], registered: '2026/09/2' + (i % 9) })),
+    moves: [],
     punches: [], shifts: [], fixes: [{ id: 'f1', requested: today, staff: 'スタッフB', date: ds(new Date(Date.now() - 2 * 864e5)), store: '水巻町店', type: '退勤', time: '11:30', reason: '押し忘れ', status: '申請中' }],
     prevDays: { 'スタッフA|水巻町店': 8, 'スタッフA|中間店': 6, 'スタッフB|水巻町店': 9, 'スタッフC|長府店': 12, 'スタッフE|星ヶ丘店': 16, 'スタッフG|中間店': 8 }
   };
@@ -862,18 +1015,34 @@ const Demo = (() => {
     });
   });
   db.punches.push({ date: today, store: '水巻町店', staff: 'スタッフB', type: '出勤', time: '09:12', checks: '', kind: 'LIFF' });
+  // 社員（スタッフR）の移動記録：平日に 大畠 → 相生 → ランドリー → 大畠
+  daysOf(ym).filter(d => d < today && ![0, 6].includes(new Date(d).getDay())).forEach((d, i) => {
+    const legs = [['DSP大畠店', '08:10', '', 0], ['DSP相生店', '08:55', '', 18.4], [i % 3 ? '中間店' : '水巻町店', '13:20', '', i % 3 ? 7.9 : 9.6], ['DSP大畠店', '15:05', i % 2 ? '○' : '', i % 2 ? 21.7 : 19.2]];
+    legs.forEach(([pl, t, hw, km], j) => db.moves.push({ row: 1000 + db.moves.length, date: d, staff: 'スタッフR', type: j ? '到着' : '出発', time: t, place: pl, highway: !!hw, km: j ? km : '', url: j ? 'https://www.google.com/maps/dir/?api=1&travelmode=driving' : '', kind: 'LIFF', note: '' }));
+  });
   // demo_names.js（ローカル専用・GitHubには上げない）があれば、ダミー名を実名に置き換えて表示する
   if (window.DEMO_NAMES) {
     let j = JSON.stringify(db);
     Object.entries(window.DEMO_NAMES).forEach(([k, v]) => { j = j.split(k).join(v); });
     Object.assign(db, JSON.parse(j));
   }
-  const me = () => role === 'staff' ? db.staff[1] : db.staff[0];
+  const me = () => role === 'staff' ? db.staff[1] : role === 'mover' ? db.staff.find(s => s.mover) : db.staff[0];
   const wait = v => new Promise(r => setTimeout(() => r(JSON.parse(JSON.stringify(v))), 250));
   const locked = y => ds(new Date()) > y.replace('-', '/') + '/10';
   const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   const H = {
-    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role }, config: { stores: STORES, checklist: CHECK, deadlineDay: 10, geo: GEO, geoRadius: 200 }, today }),
+    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role, mover: !!me().mover }, config: { stores: STORES, checklist: CHECK, deadlineDay: 10, geo: GEO, geoRadius: 200, noCheck: ['DSP相生店'], places: ['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'] }, today }),
+    move: p => {
+      const mine = db.moves.filter(m => m.staff === me().name && m.date === today), last = mine[mine.length - 1];
+      const pl = p.place || ['本社・宇佐町店', 'DSP相生店', '中間店', '福岡県北九州市八幡西区○○1-1'][mine.length % 4];
+      const km = !last ? '' : last.place === pl ? 0 : Math.round((5 + Math.random() * 15) * 10) / 10;
+      db.moves.push({ row: 1000 + db.moves.length, date: today, staff: me().name, type: p.type, time: now(), place: pl, highway: !!p.highway && !!last, km, url: km ? 'https://www.google.com/maps/dir/?api=1&travelmode=driving' : '', kind: p.place ? 'LIFF(場所選択)' : 'LIFF', note: '' });
+      return { message: `${pl} ${p.type === '出発' ? 'を出発' : 'に到着'}${last ? `（${km}km）` : ''}（デモ）`, km };
+    },
+    myMoves: p => ({ ym: p.ym, today, moves: db.moves.filter(m => m.staff === me().name && m.date.startsWith(p.ym.replace('-', '/') + '/')) }),
+    adminMoveEdit: p => { const i = db.moves.findIndex(m => m.row === p.row); if (p.delete) { db.moves.splice(i, 1); return '削除しました（デモ）'; }
+      Object.assign(db.moves[i], { km: p.km === '' ? '' : Math.round(p.km * 10) / 10, highway: !!p.highway, kind: '修正' }, p.place ? { place: p.place } : {}); return '保存しました（デモ）'; },
+    adminMoveAdd: p => { db.moves.push({ row: 1000 + db.moves.length, date: p.date, staff: p.staff, type: p.type, time: p.time, place: p.place, highway: !!p.highway, km: p.type === '出発' ? '' : Number(p.km), url: '', kind: '管理者入力', note: '' }); return '追加しました（デモ）'; },
     home: () => ({ today, pendingFix: 0,
       stores: me().stores.map(st => ({ store: st, inTime: (db.punches.find(p => p.date === today && p.store === st && p.staff === me().name && p.type === '出勤') || {}).time || null,
         outTime: (db.punches.find(p => p.date === today && p.store === st && p.staff === me().name && p.type === '退勤') || {}).time || null,
@@ -896,15 +1065,15 @@ const Demo = (() => {
     requestFix: p => { db.fixes.push({ id: 'f' + Date.now(), requested: today, staff: me().name, ...p, status: '申請中' }); return '修正申請を送りました（デモ）'; },
     adminData: p => { const pr = p.ym.replace('-', '/') + '/'; return { ym: p.ym, prevYm: addYm(p.ym, -1), today, stores: STORES, staff: db.staff,
       punches: db.punches.filter(x => x.date.startsWith(pr) || x.date === today), shifts: db.shifts.filter(x => x.date.startsWith(pr) || x.date === today),
-      fixes: db.fixes, prevDays: p.ym === ym ? db.prevDays : {}, locked: locked(p.ym) }; },
+      fixes: db.fixes, prevDays: p.ym === ym ? db.prevDays : {}, moves: db.moves.filter(m => m.date.startsWith(pr)), locked: locked(p.ym) }; },
     adminSaveStaff: p => {
       const s = db.staff.find(x => x.row === p.row);
-      if (s) Object.assign(s, { name: p.name, stores: p.stores, status: p.unlink && p.status !== '停止' ? '未登録' : p.status, role: p.role }, p.unlink ? { userId: '', lineName: '' } : {});
+      if (s) Object.assign(s, { name: p.name, stores: p.stores, status: p.unlink && p.status !== '停止' ? '未登録' : p.status, role: p.role, mover: !!p.mover }, p.unlink ? { userId: '', lineName: '' } : {});
       if (s && p.status === '停止' && p.dropFuture) {
         const n = db.shifts.length; db.shifts = db.shifts.filter(x => !(x.staff === p.name && x.date > today));
         return `保存しました（明日以降のシフト${n - db.shifts.length}件を削除・デモ）`;
       }
-      if (!s) db.staff.push({ row: db.staff.length + 2, name: p.name, stores: p.stores, userId: '', lineName: '', status: '未登録', role: p.role, registered: '' });
+      if (!s) db.staff.push({ row: db.staff.length + 2, name: p.name, stores: p.stores, userId: '', lineName: '', status: '未登録', role: p.role, mover: !!p.mover, registered: '' });
       return '保存しました（デモ）';
     },
     adminSetShift: p => { const i = db.shifts.findIndex(x => x.date === p.date && x.store === p.store && x.staff === p.staff);
@@ -920,7 +1089,7 @@ const Demo = (() => {
       return '保存しました（デモ）'; },
     adminWriteSummary: p => '「月次集計」シートに ' + p.ym + ' を出力しました（デモ）'
   };
-  return { call: (a, p) => H[a] ? wait(H[a](p)) : Promise.reject(new Error('不明な操作: ' + a)) };
+  return { call: (a, p) => { if (!H[a]) return Promise.reject(new Error('不明な操作: ' + a)); try { return wait(H[a](p)); } catch (e) { return Promise.reject(e); } } };
 })();
 
 boot();
