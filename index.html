@@ -387,7 +387,7 @@ async function punch(type) {
  * スタッフ：希望シフト提出
  * =======================================================*/
 // 提出を受け付けている最初の月（締切日までは当月、過ぎたら翌月）
-function openYm() { const d = new Date(); return addYm(ymOf(d), d.getDate() <= S.me.config.deadlineDay ? 0 : 1); }
+function openYm() { const d = new Date(), dl = S.me.config.deadlineDay; return addYm(ymOf(d), !dl || d.getDate() <= dl ? 0 : 1); }
 async function loadShift() { S.month = await api('myMonth', { ym: S.ym }); S.shiftSel = null; renderShift(); }
 function renderShift() {
   const m = S.month, me = S.me.profile, today = S.me.today;
@@ -415,7 +415,7 @@ function renderShift() {
         <button class="btn ghost sm" onclick="mvYm(1)">▶</button>
       </div>
       ${m.locked ? `<div class="chip c-ng" style="margin-bottom:8px">提出締切済み（当月${S.me.config.deadlineDay}日まで）— 変更は管理者へ。${ymLabel(openYm())}分は ▶ で提出できます</div>`
-                 : `<div class="muted" style="margin-bottom:8px">入れる日をタップ → 下の「提出」。締切：${ymLabel(S.ym)}${S.me.config.deadlineDay}日</div>`}
+                 : `<div class="muted" style="margin-bottom:8px">入れる日をタップ → 下の「提出」。${S.me.config.deadlineDay ? `締切：${ymLabel(S.ym)}${S.me.config.deadlineDay}日` : 'いつでも変更できます（確定・不可の日は除く）'}</div>`}
       <div class="cal">${'日月火水木金土'.split('').map((w, i) => `<div class="dow ${i === 0 ? 'su' : i === 6 ? 'sa' : ''}">${w}</div>`).join('')}${cells.join('')}</div>
       <div class="legend"><span style="--c:#fef7e0">希望（未確定）</span><span style="--c:#e6f4ea">確定</span><span style="--c:#f1f3f4">不可</span></div>
     </div>
@@ -1028,10 +1028,10 @@ const Demo = (() => {
   }
   const me = () => role === 'staff' ? db.staff[1] : role === 'mover' ? db.staff.find(s => s.mover) : db.staff[0];
   const wait = v => new Promise(r => setTimeout(() => r(JSON.parse(JSON.stringify(v))), 250));
-  const locked = y => ds(new Date()) > y.replace('-', '/') + '/10';
+  const locked = y => false; // 本番と同じく締切なし
   const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   const H = {
-    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role, mover: !!me().mover }, config: { stores: STORES, checklist: CHECK, deadlineDay: 10, geo: GEO, geoRadius: 200, noCheck: ['DSP相生店'], places: ['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'] }, today }),
+    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role, mover: !!me().mover }, config: { stores: STORES, checklist: CHECK, deadlineDay: 0, geo: GEO, geoRadius: 200, noCheck: ['DSP相生店'], places: ['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'] }, today }),
     move: p => {
       const mine = db.moves.filter(m => m.staff === me().name && m.date === today), last = mine[mine.length - 1];
       const pl = p.place || ['本社・宇佐町店', 'DSP相生店', '中間店', '福岡県北九州市八幡西区○○1-1'][mine.length % 4];
