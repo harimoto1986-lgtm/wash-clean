@@ -329,7 +329,7 @@ function renderPunch() {
     ${storeSel}
     <div class="card">
       <div class="row"><h3 style="margin:0">今日 ${dLabel(h.today)}</h3>
-        ${outDone ? '<span class="chip c-ok">完了</span>' : inDone ? '<span class="chip c-blue">清掃中</span>' : '<span class="chip c-yet">未出勤</span>'}</div>
+        ${outDone ? '<span class="chip c-ok">完了</span>' : inDone ? '<span class="chip c-blue">出勤中</span>' : '<span class="chip c-yet">未出勤</span>'}</div>
       <div class="list" style="margin-top:6px">
         <div class="it"><span>出勤</span><b>${st.inTime || '—'}</b></div>
         <div class="it"><span>退勤</span><b>${st.outTime || '—'}</b></div>
@@ -592,7 +592,7 @@ function aDash() {
     const names = [...new Set(plan.concat(ps.map(p => p.staff)))];
     const body = names.length ? names.map(n => {
       const i = ps.find(p => p.staff === n && p.type === '出勤'), o = ps.find(p => p.staff === n && p.type === '退勤');
-      const chip = o ? '<span class="chip c-ok">完了</span>' : i ? '<span class="chip c-blue">清掃中</span>' : '<span class="chip c-yet">未出勤</span>';
+      const chip = o ? '<span class="chip c-ok">完了</span>' : i ? '<span class="chip c-blue">出勤中</span>' : '<span class="chip c-yet">未出勤</span>';
       return `<div class="it"><div>${esc(n)}${plan.includes(n) ? '' : ' <span class="chip c-gray">シフト外</span>'}<br><span class="muted">${i ? i.time : '—'} 〜 ${o ? o.time : '—'}</span></div>${chip}</div>`;
     }).join('') : '<div class="muted">今日の予定なし</div>';
     return `<div class="card"><h3>${esc(st)}</h3><div class="list">${body}</div></div>`;
@@ -620,7 +620,8 @@ function aShift() {
   const head = `<tr><th class="nm">スタッフ</th>${days.map(d => { const w = new Date(d).getDay(); return `<th class="${w === 0 ? 'su' : w === 6 ? 'sa' : ''}">${Number(d.slice(-2))}<br>${'日月火水木金土'[w]}</th>`; }).join('')}<th>確定</th></tr>`;
   const html = stores.map(st => {
     const staff = a.staff.filter(s => s.stores.includes(st) && s.status !== '停止').map(s => s.name);
-    a.shifts.filter(s => s.store === st && s.date.startsWith(pre) && !staff.includes(s.staff)).forEach(s => staff.push(s.staff));
+    // 店舗から外れた人でも、その月にこの店のシフトが残っていれば1行だけ出す（シフト件数ぶん重複させない）
+    a.shifts.forEach(s => { if (s.store === st && s.date.startsWith(pre) && !staff.includes(s.staff)) staff.push(s.staff); });
     const body = staff.map(n => {
       let fixed = 0;
       const tds = days.map(d => {
