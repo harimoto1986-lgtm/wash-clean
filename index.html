@@ -61,6 +61,13 @@
   .checks .ci.on { border-color: var(--green); background: var(--green-bg); color: var(--green); font-weight: bold; }
   .checks .ci i { font-style: normal; width: 22px; text-align: center; }
 
+  /* 打刻画面のあいさつ・お知らせ */
+  .greet { border-left: 6px solid var(--blue); }
+  .greet .g { font-size: 18px; font-weight: bold; }
+  .greet .nt { margin-top: 10px; padding: 10px 12px; background: #fef7e0; border-radius: 10px; font-size: 15px; line-height: 1.6; }
+  .greet .nt b { display: block; color: #b06000; font-size: 13px; margin-bottom: 2px; }
+  .ot h3 { margin-top: 0; }
+
   /* カレンダー */
   .cal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   .cal-head b { font-size: 17px; }
@@ -166,7 +173,7 @@ const DEMO = !LIFF_ID || new URLSearchParams(location.search).has('demo');
  * 状態
  * =======================================================*/
 const S = {
-  me: null, tab: 'punch', store: null, checks: {}, home: null,
+  me: null, tab: 'punch', store: null, otOpen: {}, home: null,
   ym: ymOf(new Date()), month: null, shiftStore: null, shiftSel: null, hStore: '',
   admin: null, aym: ymOf(new Date()), aStore: '', aStaff: '', onlyBad: false, sort: { key: 'date', asc: true }, sumView: 'staff'
 };
@@ -323,10 +330,14 @@ function renderPunch() {
     ? `<div class="seg" style="margin-bottom:12px">${me.stores.map(s => `<button class="${s === S.store ? 'on' : ''}" onclick="pickStore('${esc(s)}')">${esc(s)}</button>`).join('')}</div>`
     : `<div class="muted" style="margin-bottom:8px">店舗：<b>${esc(S.store)}</b></div>`;
   const inDone = !!st.inTime, outDone = !!st.outTime;
-  const noCheck = (cfg.noCheck || []).includes(S.store);
+  const nt = st.notice;
   const others = h.stores.filter(x => x.store !== S.store && (x.inTime || x.outTime));
   $('#app').innerHTML = `<div class="wrap">
     ${storeSel}
+    <div class="card greet">
+      <div class="g">${outDone ? 'お疲れさまでした 🙇' : '清掃よろしくお願いいたします 🙏'}</div>
+      ${nt ? `<div class="nt"><b>📢 ${esc(S.store)}からのお知らせ（${esc(nt.updated)} 更新）</b>${esc(nt.text).replace(/\n/g, '<br>')}</div>` : ''}
+    </div>
     <div class="card">
       <div class="row"><h3 style="margin:0">今日 ${dLabel(h.today)}</h3>
         ${outDone ? '<span class="chip c-ok">完了</span>' : inDone ? '<span class="chip c-blue">出勤中</span>' : '<span class="chip c-yet">未出勤</span>'}</div>
@@ -338,17 +349,12 @@ function renderPunch() {
       ${st.todayShift.length ? `<div class="muted" style="margin-top:6px">今日のシフト：${st.todayShift.map(esc).join('・')}</div>` : `<div class="muted" style="margin-top:6px">今日この店舗の確定シフトはありません</div>`}
     </div>
 
-    <div class="card ${inDone && !outDone && !noCheck ? '' : 'hide'}">
-      <h3>清掃チェック（退勤前に）</h3>
-      <div class="checks">${cfg.checklist.map(c => `<div class="ci ${S.checks[c] ? 'on' : ''}" onclick="tgCheck('${esc(c)}')"><i>${S.checks[c] ? '✅' : '⬜'}</i>${esc(c)}</div>`).join('')}</div>
-      <div class="muted">${Object.values(S.checks).filter(Boolean).length} / ${cfg.checklist.length} 完了</div>
-    </div>
-
     <div class="btns">
       <button class="btn punch" ${inDone ? 'disabled' : ''} onclick="punch('出勤')">出勤<small>${inDone ? st.inTime + ' 記録済み' : 'タップで記録'}</small></button>
       <button class="btn orange punch" ${outDone ? 'disabled' : ''} onclick="punch('退勤')">退勤<small>${outDone ? st.outTime + ' 記録済み' : 'タップで記録'}</small></button>
     </div>
     <p class="muted" style="text-align:center">押し忘れ・押し間違いは「履歴」タブから修正申請</p>
+    ${outDone ? otCard(st, h.today) : ''}
 
     ${others.length ? `<div class="card"><h3>今日の他店舗の打刻</h3>${others.map(o => `<div class="row"><span>${esc(o.store)}</span><span>${o.inTime || '—'} 〜 ${o.outTime || '—'}</span></div>`).join('')}</div>` : ''}
 
@@ -357,8 +363,46 @@ function renderPunch() {
     </div>
   </div>`;
 }
-function pickStore(s) { S.store = s; S.checks = {}; kv.set('store', s); renderPunch(); }
-function tgCheck(c) { S.checks[c] = !S.checks[c]; renderPunch(); }
+function pickStore(s) { S.store = s; kv.set('store', s); renderPunch(); }
+
+/* 退勤後の残業申告（30分刻み・本部承認） */
+function otLabel(m) { const h = Math.floor(m / 60), r = m % 60; return (h ? h + '時間' : '') + (r ? r + '分' : ''); }
+function otChip(st) { return `<span class="chip ${st === '承認' ? 'c-ok' : st === '却下' ? 'c-ng' : 'c-yet'}">${esc(st)}</span>`; }
+function otOptions() {
+  const c = S.me.config, step = c.otStep || 30, max = c.otMax || 480, o = [];
+  for (let m = step; m <= max; m += step) o.push(`<option value="${m}">${otLabel(m)}</option>`);
+  return o.join('');
+}
+function otCard(st, date) {
+  const k = date + '|' + st.store;
+  if (st.ot && st.ot.status !== '却下') return `<div class="card ot"><div class="row"><h3 style="margin:0">残業申告</h3>${otChip(st.ot.status)}</div>
+    <div class="muted" style="margin-top:6px">${otLabel(st.ot.minutes)}・${esc(st.ot.reason)}</div></div>`;
+  const rej = st.ot && st.ot.status === '却下' ? `<div class="chip c-ng" style="margin-bottom:8px">前の申告（${otLabel(st.ot.minutes)}）は却下されました</div>` : '';
+  if (kv.get('otNone') === k) return `<div class="card row"><span class="muted">残業：なし</span><button class="btn ghost sm" onclick="kv.set('otNone','');S.otOpen['${k}']=1;renderPunch()">残業を申告する</button></div>`;
+  if (!S.otOpen[k]) return `<div class="card ot">${rej}<h3>残業はありましたか？</h3>
+    <div class="btns"><button class="btn ghost" onclick="kv.set('otNone','${k}');renderPunch()">なし</button><button class="btn orange" onclick="S.otOpen['${k}']=1;renderPunch()">あり</button></div></div>`;
+  return `<div class="card ot">${rej}<h3>残業申告</h3>
+    <label>残業時間（${S.me.config.otStep || 30}分刻み）</label><select id="otMin">${otOptions()}</select>
+    <label>理由</label><textarea id="otReason" placeholder="例：汚れがひどく追加で清掃した"></textarea>
+    <div class="btns" style="margin-top:10px"><button class="btn ghost" onclick="S.otOpen['${k}']=0;renderPunch()">やめる</button><button class="btn orange" onclick="sendOt('${date}','${esc(st.store)}','#otMin','#otReason')">申告する</button></div>
+    <div class="muted">本部が承認すると確定します</div></div>`;
+}
+async function sendOt(date, store, minSel, reasonSel) {
+  const reason = $(reasonSel).value.trim();
+  if (!reason) return toast('理由を入力してください', true);
+  const msg = await api('requestOt', { date, store, minutes: Number($(minSel).value), reason });
+  toast('✅ ' + msg);
+  if (S.tab === 'hist') { modal(''); loadHist(); } else { S.home = await api('home', {}, true); renderPunch(); }
+}
+function otForm() {
+  const me = S.me.profile;
+  modal(`<h3>残業の申告</h3>
+    <label>日付</label><input type="date" id="ofDate" value="${S.me.today.replace(/\//g, '-')}" max="${S.me.today.replace(/\//g, '-')}">
+    <label>店舗</label><select id="ofStore">${me.stores.map(s => `<option>${esc(s)}</option>`).join('')}</select>
+    <label>残業時間（${S.me.config.otStep || 30}分刻み）</label><select id="ofMin">${otOptions()}</select>
+    <label>理由</label><textarea id="ofReason" placeholder="例：汚れがひどく追加で清掃した"></textarea>
+    <div class="btns" style="margin-top:14px"><button class="btn ghost" onclick="modal('')">やめる</button><button class="btn orange" onclick="sendOt($('#ofDate').value.replace(/-/g, '/'),$('#ofStore').value,'#ofMin','#ofReason')">申告する</button></div>`);
+}
 function getPos() {
   return new Promise(r => {
     if (!navigator.geolocation) return r({});
@@ -366,19 +410,12 @@ function getPos() {
   });
 }
 async function punch(type) {
-  const cfg = S.me.config;
-  const noCheck = (cfg.noCheck || []).includes(S.store);
-  const checks = noCheck ? [] : cfg.checklist.filter(c => S.checks[c]);
-  if (type === '退勤' && !noCheck && checks.length < cfg.checklist.length) {
-    if (!confirm(`清掃チェックが ${checks.length}/${cfg.checklist.length} です。このまま退勤しますか？`)) return;
-  }
   if (!confirm(`${S.store}\n${type}を記録します`)) return;
   loading(true);
   const pos = await getPos();
   try {
-    const r = await api(type === '出勤' ? 'punch' : 'punch', { store: S.store, type, checks: type === '退勤' ? checks : [], ...pos }, true);
+    const r = await api('punch', { store: S.store, type, ...pos }, true);
     toast((r.duplicated ? '⚠ ' : '✅ ') + r.message, r.duplicated);
-    if (type === '退勤') S.checks = {};
     S.home = await api('home', {}, true); renderPunch();
   } catch (e) { } finally { loading(false); }
 }
@@ -473,6 +510,9 @@ function renderHist() {
     <button class="btn orange block" onclick="fixForm()">打刻の修正を申請する</button>
     ${m.fixes.length ? `<div class="card" style="margin-top:12px"><h3>修正申請</h3><div class="list">${m.fixes.map(f => `<div class="it"><div>${dLabel(f.date)} ${esc(f.store)}<br><span class="muted">${esc(f.type)} ${esc(f.time)}・${esc(f.reason)}</span></div>
       <span class="chip ${f.status === '承認' ? 'c-ok' : f.status === '却下' ? 'c-ng' : 'c-yet'}">${esc(f.status)}</span></div>`).join('')}</div></div>` : ''}
+    <button class="btn ghost block" style="margin-top:12px" onclick="otForm()">残業を申告する</button>
+    ${(m.ots || []).length ? `<div class="card" style="margin-top:12px"><h3>残業申告</h3><div class="list">${m.ots.slice().sort((x, y) => x.date < y.date ? 1 : -1).map(o => `<div class="it"><div>${dLabel(o.date)} ${esc(o.store)}<br><span class="muted">${otLabel(o.minutes)}・${esc(o.reason)}</span></div>${otChip(o.status)}</div>`).join('')}</div>
+      <div class="muted" style="margin-top:6px">承認済み 合計 ${otLabel(m.ots.filter(o => o.status === '承認').reduce((s, o) => s + o.minutes, 0)) || '0分'}</div></div>` : ''}
   </div>`;
 }
 function fixForm() {
@@ -535,9 +575,9 @@ function attRows() {
     o.dist = Math.max(storeDist(o.store, o.inP), storeDist(o.store, o.outP));
     if (o.dist >= (S.me.config.geoRadius || 200)) f.push('店舗外');
     o.flags = f;
-    o.checks = o.outP ? o.outP.checks : '';
-    o.checkNg = o.outP && o.outP.kind === 'LIFF' && !(S.me.config.noCheck || []).includes(o.store) && (o.checks ? o.checks.split('、').length : 0) < S.me.config.checklist.length;
-    if (o.checkNg) f.push('チェック不足');
+    // 残業申告（却下以外の最後の1件）
+    o.otR = (a.ots || []).filter(x => x.date === o.date && x.store === o.store && x.staff === o.staff && x.status !== '却下').slice(-1)[0] || null;
+    o.ot = o.otR && o.otR.status === '承認' ? o.otR.minutes : 0;
     return o;
   });
 }
@@ -546,7 +586,7 @@ function attRows() {
 function sumRows() {
   // スタッフ×店舗で1行（掛け持ちは店舗ごとに分ける）
   const a = A(), rows = attRows(), m = {};
-  const row = (staff, store) => ({ staff, stores: store, plan: 0, days: 0, min: 0, bad: 0, prev: a.prevDays[staff + '|' + store] || 0 });
+  const row = (staff, store) => ({ staff, stores: store, plan: 0, days: 0, min: 0, ot: 0, bad: 0, prev: a.prevDays[staff + '|' + store] || 0 });
   // 停止（退職）者は、その月に打刻・シフトがある時だけ行が出る（下の rows で作られる）
   a.staff.filter(s => s.status !== '停止').forEach(s => s.stores.forEach(st => m[s.name + '|' + st] = row(s.name, st)));
   rows.forEach(r => {
@@ -554,6 +594,7 @@ function sumRows() {
     if (r.plan) o.plan++;
     if (r.in) o.days++;
     if (r.min) o.min += r.min;
+    o.ot += r.ot;
     if (r.flags.length) o.bad++;
   });
   return Object.values(m).filter(o => !S.aStore || o.stores === S.aStore);
@@ -562,19 +603,19 @@ function sumRows() {
 function renderAdmin() {
   const a = A();
   const pendStaff = a.staff.filter(s => s.status === '申請中').length;
-  const pendFix = a.fixes.filter(f => f.status === '申請中').length;
+  const pendFix = a.fixes.filter(f => f.status === '申請中').length + (a.ots || []).filter(o => o.status === '申請中').length;
   const bd = $('#bd_admin'); if (bd) { bd.textContent = pendStaff + pendFix; bd.classList.toggle('hide', !(pendStaff + pendFix)); }
-  const tabs = [['dash', '今日'], ['shift', 'シフト表'], ['att', '勤怠'], ['sum', '集計'], ['req', '承認' + (pendStaff + pendFix ? `(${pendStaff + pendFix})` : '')], ['staff', 'スタッフ']];
+  const tabs = [['dash', '今日'], ['shift', 'シフト表'], ['att', '勤怠'], ['sum', '集計'], ['req', '承認' + (pendStaff + pendFix ? `(${pendStaff + pendFix})` : '')], ['notice', 'お知らせ'], ['staff', 'スタッフ']];
   if (a.staff.some(s => s.mover) || (a.moves || []).length) tabs.splice(4, 0, ['move', '移動km']);
-  const ymBar = S.aTab === 'dash' || S.aTab === 'req' || S.aTab === 'staff' ? '' :
+  const ymBar = ['dash', 'req', 'staff', 'notice'].includes(S.aTab) ? '' :
     `<button class="btn ghost sm" onclick="S.aym=addYm(S.aym,-1);loadAdmin()">◀</button><b>${ymLabel(S.aym)}</b><button class="btn ghost sm" onclick="S.aym=addYm(S.aym,1);loadAdmin()">▶</button>`;
   const storeSel = `<select onchange="S.aStore=this.value;renderAdmin()"><option value="">全店舗</option>${a.stores.map(s => `<option ${s === S.aStore ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`;
   $('#app').innerHTML = `<div class="wrap wide">
     <div class="seg" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="${S.aTab === k ? 'on' : ''}" onclick="S.aTab='${k}';renderAdmin()">${l}</button>`).join('')}</div>
-    <div class="filters">${ymBar}${S.aTab !== 'req' && S.aTab !== 'move' ? storeSel : ''}<span id="aExtra" style="display:contents"></span>
+    <div class="filters">${ymBar}${!['req', 'move', 'notice'].includes(S.aTab) ? storeSel : ''}<span id="aExtra" style="display:contents"></span>
       <button class="btn ghost sm" style="margin-left:auto" onclick="loadAdmin()">↻ 更新</button></div>
     <div id="aBody"></div></div>`;
-  ({ dash: aDash, shift: aShift, att: aAtt, sum: aSum, req: aReq, staff: aStaff, move: aMove })[S.aTab]();
+  ({ dash: aDash, shift: aShift, att: aAtt, sum: aSum, req: aReq, notice: aNotice, staff: aStaff, move: aMove })[S.aTab]();
 }
 
 /* ---------- 今日 ---------- */
@@ -583,7 +624,7 @@ function aDash() {
   const rowsMonth = S.aym === a.today.slice(0, 7).replace('/', '-') ? attRows() : [];
   const bad = rowsMonth.filter(r => r.flags.length && r.date < today).length;
   const pendStaff = a.staff.filter(s => s.status === '申請中').length;
-  const pendFix = a.fixes.filter(f => f.status === '申請中').length;
+  const pendFix = a.fixes.filter(f => f.status === '申請中').length + (a.ots || []).filter(o => o.status === '申請中').length;
   const want = a.shifts.filter(s => s.status === '希望').length;
   const stores = a.stores.filter(s => !S.aStore || s === S.aStore);
   const cards = stores.map(st => {
@@ -600,7 +641,7 @@ function aDash() {
   $('#aBody').innerHTML = `
     <div class="kpis">
       <div class="kpi ${pendStaff ? 'alert' : ''}" onclick="S.aTab='req';renderAdmin()"><div class="v">${pendStaff}</div><div class="l">登録承認待ち</div></div>
-      <div class="kpi ${pendFix ? 'alert' : ''}" onclick="S.aTab='req';renderAdmin()"><div class="v">${pendFix}</div><div class="l">打刻修正申請</div></div>
+      <div class="kpi ${pendFix ? 'alert' : ''}" onclick="S.aTab='req';renderAdmin()"><div class="v">${pendFix}</div><div class="l">打刻修正・残業申告</div></div>
       <div class="kpi ${bad ? 'alert' : ''}" onclick="S.aTab='att';S.onlyBad=true;renderAdmin()"><div class="v">${bad}</div><div class="l">今月の勤怠異常</div></div>
       <div class="kpi" onclick="S.aTab='shift';renderAdmin()"><div class="v">${want}</div><div class="l">未確定の希望シフト</div></div>
     </div>
@@ -677,12 +718,12 @@ function aAtt() {
     <button class="btn ghost sm" onclick="dlAttCsv()">CSV</button>`;
   const th = (key, l, cls = '') => `<th class="${cls} ${S.sort.key === key ? 'sorted' + (S.sort.asc ? ' asc' : '') : ''}" onclick="sortBy('${key}')">${l}</th>`;
   $('#aBody').innerHTML = `<div class="muted" style="margin-bottom:6px">${rows.length}件　行をタップで打刻を修正</div><div class="tbl-wrap"><table>
-    <thead><tr>${th('date', '日付')}${th('store', '店舗')}${th('staff', 'スタッフ')}${th('plan', 'シフト')}${th('in', '出勤')}${th('out', '退勤')}${th('min', '時間', 'num')}<th>チェック</th><th>状態</th><th>位置</th></tr></thead>
+    <thead><tr>${th('date', '日付')}${th('store', '店舗')}${th('staff', 'スタッフ')}${th('plan', 'シフト')}${th('in', '出勤')}${th('out', '退勤')}${th('min', '時間', 'num')}${th('ot', '残業', 'num')}<th>状態</th><th>位置</th></tr></thead>
     <tbody>${rows.map(r => `<tr class="${r.flags.length ? 'bad' : ''}" onclick="punchForm('${r.date}','${esc(r.store)}','${esc(r.staff)}')">
       <td>${dLabel(r.date)}</td><td>${esc(r.store)}</td><td>${esc(r.staff)}</td><td>${r.plan ? '●' : ''}</td>
       <td>${r.in || ''}</td><td>${r.out || ''}</td><td class="num">${r.min != null ? hm(r.min) : ''}</td>
-      <td class="muted">${esc(r.checks)}</td>
-      <td>${r.flags.map(f => `<span class="chip ${f === 'シフト外' || f === 'チェック不足' ? 'c-yet' : 'c-ng'}">${f}</span>`).join(' ')}${r.edited ? ` <span class="chip c-gray" title="${esc(r.edited)}">修正済</span>` : ''}</td>
+      <td class="num">${r.otR ? `${otLabel(r.otR.minutes)}${r.otR.status === '承認' ? '' : `<br>${otChip(r.otR.status)}`}` : ''}</td>
+      <td>${r.flags.map(f => `<span class="chip ${f === 'シフト外' ? 'c-yet' : 'c-ng'}">${f}</span>`).join(' ')}${r.edited ? ` <span class="chip c-gray" title="${esc(r.edited)}">修正済</span>` : ''}</td>
       <td>${r.inP && r.inP.lat ? `<a href="https://maps.google.com/?q=${r.inP.lat},${r.inP.lng}" target="_blank" onclick="event.stopPropagation()">地図</a>` : ''}${r.dist >= 0 ? `<br><span class="muted">${r.dist >= 1000 ? (r.dist / 1000).toFixed(1) + 'km' : r.dist + 'm'}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">データなし</td></tr>'}</tbody></table></div>`;
 }
 function sortBy(k) { S.sort = { key: k, asc: S.sort.key === k ? !S.sort.asc : true }; renderAdmin(); }
@@ -715,7 +756,7 @@ async function savePunch() {
 /* ---------- 集計 ---------- */
 function aSum() {
   const rows = sumRows().sort((x, y) => y.days - x.days || (x.staff > y.staff ? 1 : -1));
-  const t = rows.reduce((s, r) => ({ plan: s.plan + r.plan, days: s.days + r.days, min: s.min + r.min, prev: s.prev + r.prev }), { plan: 0, days: 0, min: 0, prev: 0 });
+  const t = rows.reduce((s, r) => ({ plan: s.plan + r.plan, days: s.days + r.days, min: s.min + r.min, ot: s.ot + r.ot, prev: s.prev + r.prev }), { plan: 0, days: 0, min: 0, ot: 0, prev: 0 });
   // 店舗別
   const att = attRows().filter(r => !S.aStore || r.store === S.aStore);
   const byStore = A().stores.filter(s => !S.aStore || s === S.aStore).map(st => {
@@ -733,10 +774,11 @@ function aSum() {
       <div class="kpi"><div class="v">${t.plan}</div><div class="l">確定シフト日数</div></div>
       <div class="kpi"><div class="v">${t.plan ? Math.round(t.days / t.plan * 100) : 0}%</div><div class="l">シフト消化率</div></div>
       <div class="kpi"><div class="v">${hm(t.min)}</div><div class="l">合計作業時間</div></div>
+      <div class="kpi"><div class="v">${hm(t.ot)}</div><div class="l">承認済み残業</div></div>
     </div>
-    ${S.sumView === 'staff' ? `<div class="tbl-wrap"><table><thead><tr><th>スタッフ</th><th>店舗</th><th class="num">予定</th><th class="num">実績</th><th class="num">差</th><th class="num">前月</th><th class="num">前月比</th><th class="num">時間</th><th class="num">異常</th></tr></thead>
+    ${S.sumView === 'staff' ? `<div class="tbl-wrap"><table><thead><tr><th>スタッフ</th><th>店舗</th><th class="num">予定</th><th class="num">実績</th><th class="num">差</th><th class="num">前月</th><th class="num">前月比</th><th class="num">時間</th><th class="num">残業</th><th class="num">異常</th></tr></thead>
       <tbody>${rows.map(r => `<tr class="${r.bad ? 'bad' : ''}" onclick="S.aTab='att';S.aStaff='${esc(r.staff)}';S.aStore='${esc(r.stores)}';renderAdmin()"><td><b>${esc(r.staff)}</b></td><td class="muted">${esc(r.stores)}</td><td class="num">${r.plan}</td><td class="num"><b>${r.days}</b></td>
-      <td class="num">${diff(r.days, r.plan)}</td><td class="num">${r.prev}</td><td class="num">${diff(r.days, r.prev)}</td><td class="num">${hm(r.min)}</td><td class="num">${r.bad ? `<span class="chip c-ng">${r.bad}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>
+      <td class="num">${diff(r.days, r.plan)}</td><td class="num">${r.prev}</td><td class="num">${diff(r.days, r.prev)}</td><td class="num">${hm(r.min)}</td><td class="num">${r.ot ? hm(r.ot) : ''}</td><td class="num">${r.bad ? `<span class="chip c-ng">${r.bad}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted">行をタップ → そのスタッフの勤怠明細へ</p>`
     : `<div class="tbl-wrap"><table><thead><tr><th>店舗</th><th class="num">確定シフト</th><th class="num">実績日数</th><th class="num">作業時間</th><th class="num">1回平均</th><th class="num">異常</th><th class="num">シフト空白日</th></tr></thead>
       <tbody>${byStore.map(r => `<tr onclick="S.aTab='att';S.aStore='${esc(r.st)}';renderAdmin()"><td><b>${esc(r.st)}</b></td><td class="num">${r.plan}</td><td class="num">${r.days}</td><td class="num">${hm(r.min)}</td>
@@ -749,6 +791,7 @@ function aReq() {
   const a = A();
   const ps = a.staff.filter(s => s.status === '申請中');
   const fx = a.fixes.filter(f => f.status === '申請中');
+  const ot = (a.ots || []).filter(o => o.status === '申請中');
   $('#aBody').innerHTML = `
     <div class="card"><h3>スタッフ登録の承認（${ps.length}）</h3><div class="list">
       ${ps.map(s => `<div class="it"><div><b>${esc(s.name)}</b> <span class="muted">${esc(s.stores.join('・'))}</span><br><span class="muted">LINE名：${esc(s.lineName)}／${esc(s.registered)}</span></div>
@@ -761,7 +804,36 @@ function aReq() {
           ${esc(f.type)}：${cur ? esc(cur.time) : '記録なし'} → <b>${esc(f.time)}</b><br><span class="muted">理由：${esc(f.reason)}</span></div>
           <div style="display:flex;gap:6px"><button class="btn ghost sm" onclick="decideFix('${f.id}','却下')">却下</button><button class="btn green sm" onclick="decideFix('${f.id}','承認')">承認</button></div></div>`;
       }).join('') || '<div class="muted">なし</div>'}
+    </div></div>
+    <div class="card"><h3>残業申告（${ot.length}）</h3><div class="list">
+      ${ot.map(o => {
+        const i = a.punches.find(p => p.date === o.date && p.store === o.store && p.staff === o.staff && p.type === '出勤');
+        const x = a.punches.find(p => p.date === o.date && p.store === o.store && p.staff === o.staff && p.type === '退勤');
+        return `<div class="it"><div><b>${esc(o.staff)}</b>　${dLabel(o.date)} ${esc(o.store)}<br>
+          残業 <b>${otLabel(o.minutes)}</b>　<span class="muted">打刻 ${i ? i.time : '—'}〜${x ? x.time : '—'}</span><br><span class="muted">理由：${esc(o.reason)}</span></div>
+          <div style="display:flex;gap:6px"><button class="btn ghost sm" onclick="decideOt('${o.id}','却下')">却下</button><button class="btn green sm" onclick="decideOt('${o.id}','承認')">承認</button></div></div>`;
+      }).join('') || '<div class="muted">なし</div>'}
     </div></div>`;
+}
+async function decideOt(id, decision) { toast(await api('adminDecideOt', { id, decision })); loadAdmin(); }
+
+/* ---------- お知らせ（店舗ごと） ---------- */
+function aNotice() {
+  const a = A(), nt = a.notices || {};
+  $('#aBody').innerHTML = `<p class="muted" style="margin-top:0">スタッフの打刻画面の一番上に「清掃よろしくお願いいたします」と一緒に出ます（出勤前から表示）。空欄で保存すると消えます。</p>
+    <div class="card"><h3>全店に同じお知らせを入れる</h3><textarea id="ntAll" maxlength="300" placeholder="例：年末年始は12/31〜1/3の清掃時間を10時までに終えてください"></textarea>
+      <div style="margin-top:8px"><button class="btn sm" onclick="saveNotice(-1)">全店に保存</button></div></div>
+    <div class="stores-grid">${a.stores.map((st, i) => `<div class="card"><div class="row"><h3 style="margin:0">${esc(st)}</h3><span class="muted">${nt[st] ? esc(nt[st].updated) + ' 更新' : '未設定'}</span></div>
+      <textarea id="nt${i}" maxlength="300" style="margin-top:8px">${esc((nt[st] || {}).text || '')}</textarea>
+      <div style="margin-top:8px;text-align:right"><button class="btn sm" onclick="saveNotice(${i})">保存</button></div></div>`).join('')}</div>`;
+}
+async function saveNotice(i) {
+  const a = A();
+  if (i < 0) {
+    if (!confirm('全店舗のお知らせを、この内容で上書きします')) return;
+    toast(await api('adminSaveNotice', { stores: a.stores, text: $('#ntAll').value }));
+  } else toast(await api('adminSaveNotice', { stores: [a.stores[i]], text: $('#nt' + i).value }));
+  loadAdmin();
 }
 async function quickApprove(row) {
   const s = A().staff.find(x => x.row === row);
@@ -962,13 +1034,13 @@ function csv(name, head, rows) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
 }
 function dlSumCsv() {
-  csv(`清掃勤怠集計_${S.aym}.csv`, ['対象月', 'スタッフ', '店舗', '予定日数', '実績日数', '差', '前月実績', '作業時間(分)', '作業時間(h:mm)', '異常件数'],
-    sumRows().map(r => [S.aym, r.staff, r.stores, r.plan, r.days, r.days - r.plan, r.prev, r.min, hm(r.min), r.bad]));
+  csv(`清掃勤怠集計_${S.aym}.csv`, ['対象月', 'スタッフ', '店舗', '予定日数', '実績日数', '差', '前月実績', '作業時間(分)', '作業時間(h:mm)', '残業承認済(分)', '残業(h:mm)', '異常件数'],
+    sumRows().map(r => [S.aym, r.staff, r.stores, r.plan, r.days, r.days - r.plan, r.prev, r.min, hm(r.min), r.ot, hm(r.ot), r.bad]));
 }
 function dlAttCsv() {
-  csv(`清掃勤怠明細_${S.aym}.csv`, ['日付', '店舗', 'スタッフ', 'シフト', '出勤', '退勤', '作業分', 'チェック', '異常', '修正'],
+  csv(`清掃勤怠明細_${S.aym}.csv`, ['日付', '店舗', 'スタッフ', 'シフト', '出勤', '退勤', '作業分', '残業分', '残業状態', '異常', '修正'],
     attRows().filter(r => !S.aStore || r.store === S.aStore).sort((x, y) => x.date > y.date ? 1 : -1)
-      .map(r => [r.date, r.store, r.staff, r.plan ? '確定' : '', r.in || '', r.out || '', r.min ?? '', r.checks, r.flags.join('・'), r.edited || '']));
+      .map(r => [r.date, r.store, r.staff, r.plan ? '確定' : '', r.in || '', r.out || '', r.min ?? '', r.otR ? r.otR.minutes : '', r.otR ? r.otR.status : '', r.flags.join('・'), r.edited || '']));
 }
 function dlShiftCsv() {
   const pre = S.aym.replace('-', '/') + '/';
@@ -983,7 +1055,6 @@ const Demo = (() => {
   const STORES = ['下到津店', '長府店', '星ヶ丘店', '水巻町店', '頓野店', '曽根店', '白銀店', '宗像店', '中間店', '熊本町店', 'DSP相生店'];
   const GEO = { '下到津店': [33.879951, 130.856689], '長府店': [34.009048, 130.992157], '星ヶ丘店': [33.774166, 130.748566], '水巻町店': [33.851006, 130.694839],
     '頓野店': [33.753258, 130.749222], '曽根店': [33.845432, 130.945541], '白銀店': [33.870144, 130.874329], '宗像店': [33.792377, 130.530365], '中間店': [33.829113, 130.710190], '熊本町店': [33.868176, 130.890045], 'DSP相生店': [33.851406, 130.752228] };
-  const CHECK = ['洗濯槽', '床・排水溝', 'ゴミ回収', '外観・駐車場', '備品確認'];
   const today = ds(new Date()), ym = ymOf(new Date()), pre = ym.replace('-', '/') + '/';
   const role = new URLSearchParams(location.search).get('role') || 'admin';
   const db = {
@@ -998,6 +1069,8 @@ const Demo = (() => {
       ['スタッフQ', ['宗像店'], 'U16', '承認', 'staff'], ['スタッフR', ['DSP相生店'], 'U17', '承認', 'staff', 1]
     ].map((s, i) => ({ row: i + 2, name: s[0], stores: s[1], userId: s[2], lineName: s[2] ? s[0].split(' ')[0] : '', status: s[3], role: s[4], mover: !!s[5], registered: '2026/09/2' + (i % 9) })),
     moves: [],
+    notices: { '水巻町店': { text: '2番乾燥機は故障中です。\n「使用中止」の貼り紙がはがれていないか確認してください', updated: '12/03' } },
+    ots: [],
     punches: [], shifts: [], fixes: [{ id: 'f1', requested: today, staff: 'スタッフB', date: ds(new Date(Date.now() - 2 * 864e5)), store: '水巻町店', type: '退勤', time: '11:30', reason: '押し忘れ', status: '申請中' }],
     prevDays: { 'スタッフA|水巻町店': 8, 'スタッフA|中間店': 6, 'スタッフB|水巻町店': 9, 'スタッフC|長府店': 12, 'スタッフE|星ヶ丘店': 16, 'スタッフG|中間店': 8 }
   };
@@ -1011,11 +1084,14 @@ const Demo = (() => {
         const g = GEO[st], far = n === 'スタッフB' && i === 9;   // 1件だけ約1.5km離れた打刻
         db.punches.push({ date: d, store: st, staff: n, type: '出勤', time: `${String(h).padStart(2, '0')}:0${i % 6}`, checks: '', kind: 'LIFF',
           lat: (g[0] + (far ? 0.0135 : 0.0003)).toFixed(5), lng: (g[1] + 0.0002).toFixed(5) });
-        if (!(n === 'スタッフE' && i === 7)) db.punches.push({ date: d, store: st, staff: n, type: '退勤', time: `${String(h + 1).padStart(2, '0')}:${10 + i % 40}`, checks: i % 5 ? CHECK.join('、') : CHECK.slice(0, 3).join('、'), kind: 'LIFF' });
+        if (!(n === 'スタッフE' && i === 7)) db.punches.push({ date: d, store: st, staff: n, type: '退勤', time: `${String(h + 1).padStart(2, '0')}:${10 + i % 40}`, checks: '', kind: 'LIFF' });
       }
     });
   });
   db.punches.push({ date: today, store: '水巻町店', staff: 'スタッフB', type: '出勤', time: '09:12', checks: '', kind: 'LIFF' });
+  // 残業申告の例（承認待ち1件・承認済み1件）
+  { const past = db.punches.filter(p => p.type === '退勤' && p.staff !== 'スタッフA').slice(-2);
+    past.forEach((p, i) => db.ots.push({ id: 'o' + i, requested: p.date, staff: p.staff, date: p.date, store: p.store, minutes: i ? 60 : 30, reason: i ? '洗濯槽の汚れがひどく追加清掃' : 'ゴミ回収が多かった', status: i ? '申請中' : '承認' })); }
   // 社員（スタッフR）の移動記録：平日に 大畠 → 相生 → ランドリー → 大畠
   daysOf(ym).filter(d => d < today && ![0, 6].includes(new Date(d).getDay())).forEach((d, i) => {
     const legs = [['DSP大畠店', '08:10', '', 0], ['DSP相生店', '08:55', '', 18.4], [i % 3 ? '中間店' : '水巻町店', '13:20', '', i % 3 ? 7.9 : 9.6], ['DSP大畠店', '15:05', i % 2 ? '○' : '', i % 2 ? 21.7 : 19.2]];
@@ -1032,7 +1108,7 @@ const Demo = (() => {
   const locked = y => false; // 本番と同じく締切なし
   const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   const H = {
-    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role, mover: !!me().mover }, config: { stores: STORES, checklist: CHECK, deadlineDay: 0, geo: GEO, geoRadius: 200, noCheck: ['DSP相生店'], places: ['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'] }, today }),
+    me: () => ({ lineName: 'デモ', status: '承認', profile: { name: me().name, stores: me().stores, role: me().role, mover: !!me().mover }, config: { stores: STORES, deadlineDay: 0, geo: GEO, geoRadius: 200, otStep: 30, otMax: 480, places: ['本社・宇佐町店', '下到津店', '熊本町店', '長府店', '水巻町店', '星ヶ丘店', '頓野店', '白銀店', '曽根店', '宗像店', '中間店', '綾羅木店', 'DSP大畠店', 'DSP相生店', 'DSP千早店'] }, today }),
     move: p => {
       const mine = db.moves.filter(m => m.staff === me().name && m.date === today), last = mine[mine.length - 1];
       const pl = p.place || ['本社・宇佐町店', 'DSP相生店', '中間店', '福岡県北九州市八幡西区○○1-1'][mine.length % 4];
@@ -1047,26 +1123,37 @@ const Demo = (() => {
     home: () => ({ today, pendingFix: 0,
       stores: me().stores.map(st => ({ store: st, inTime: (db.punches.find(p => p.date === today && p.store === st && p.staff === me().name && p.type === '出勤') || {}).time || null,
         outTime: (db.punches.find(p => p.date === today && p.store === st && p.staff === me().name && p.type === '退勤') || {}).time || null,
-        todayShift: db.shifts.filter(s => s.date === today && s.store === st && s.status === '確定').map(s => s.staff) })),
+        todayShift: db.shifts.filter(s => s.date === today && s.store === st && s.status === '確定').map(s => s.staff),
+        notice: db.notices[st] || null, ot: db.ots.filter(o => o.staff === me().name && o.date === today && o.store === st).slice(-1)[0] || null })),
       upcoming: db.shifts.filter(s => s.staff === me().name && s.status === '確定' && s.date >= today).sort((a, b) => a.date > b.date ? 1 : -1).slice(0, 7) }),
     punch: p => {
       if (db.punches.some(x => x.date === today && x.store === p.store && x.staff === me().name && x.type === p.type)) return { message: p.type + 'は本日すでに記録済みです', duplicated: true };
-      const t = now(); db.punches.push({ date: today, store: p.store, staff: me().name, type: p.type, time: t, checks: (p.checks || []).join('、'), kind: 'LIFF', lat: p.lat, lng: p.lng });
+      const t = now(); db.punches.push({ date: today, store: p.store, staff: me().name, type: p.type, time: t, checks: '', kind: 'LIFF', lat: p.lat, lng: p.lng });
       return { message: today + ' ' + t + '　' + p.store + '　' + p.type + 'を記録しました（デモ）', time: t };
     },
     myMonth: p => { const pr = p.ym.replace('-', '/') + '/'; return { ym: p.ym, locked: locked(p.ym),
       punches: db.punches.filter(x => x.staff === me().name && x.date.startsWith(pr)), shifts: db.shifts.filter(x => x.staff === me().name && x.date.startsWith(pr)),
-      fixes: db.fixes.filter(x => x.staff === me().name && x.date.startsWith(pr)) }; },
+      fixes: db.fixes.filter(x => x.staff === me().name && x.date.startsWith(pr)), ots: db.ots.filter(x => x.staff === me().name && x.date.startsWith(pr)) }; },
     submitShifts: p => {
       const pr = p.ym.replace('-', '/') + '/';
       db.shifts = db.shifts.filter(s => !(s.staff === me().name && s.store === p.store && s.date.startsWith(pr) && s.status === '希望' && !p.dates.includes(s.date)));
       p.dates.forEach(d => { if (!db.shifts.some(s => s.staff === me().name && s.store === p.store && s.date === d)) db.shifts.push({ date: d, store: p.store, staff: me().name, status: '希望' }); });
       return '希望シフトを提出しました（デモ）';
     },
+    requestOt: p => {
+      if (!db.punches.some(x => x.date === p.date && x.store === p.store && x.staff === me().name && x.type === '退勤')) throw new Error('この日の退勤記録がありません。先に退勤を押すか、打刻の修正を申請してください');
+      if (db.ots.some(o => o.date === p.date && o.store === p.store && o.staff === me().name && o.status !== '却下')) throw new Error('この日の残業はすでに申告済みです。変更は本部へ連絡してください');
+      db.ots.push({ id: 'o' + Date.now(), requested: today, staff: me().name, date: p.date, store: p.store, minutes: p.minutes, reason: p.reason, status: '申請中' });
+      return '残業を申告しました。本部の承認後に確定します（デモ）';
+    },
+    adminDecideOt: p => { db.ots.find(o => o.id === p.id).status = p.decision; return '残業を' + p.decision + 'しました（デモ）'; },
+    adminSaveNotice: p => { p.stores.forEach(st => { if (p.text.trim()) db.notices[st] = { text: p.text.trim(), updated: today.slice(5) }; else delete db.notices[st]; });
+      return (p.stores.length > 1 ? p.stores.length + '店' : p.stores[0]) + 'のお知らせを' + (p.text.trim() ? '保存' : '消去') + 'しました（デモ）'; },
     requestFix: p => { db.fixes.push({ id: 'f' + Date.now(), requested: today, staff: me().name, ...p, status: '申請中' }); return '修正申請を送りました（デモ）'; },
     adminData: p => { const pr = p.ym.replace('-', '/') + '/'; return { ym: p.ym, prevYm: addYm(p.ym, -1), today, stores: STORES, staff: db.staff,
       punches: db.punches.filter(x => x.date.startsWith(pr) || x.date === today), shifts: db.shifts.filter(x => x.date.startsWith(pr) || x.date === today),
-      fixes: db.fixes, prevDays: p.ym === ym ? db.prevDays : {}, moves: db.moves.filter(m => m.date.startsWith(pr)), locked: locked(p.ym) }; },
+      fixes: db.fixes, prevDays: p.ym === ym ? db.prevDays : {}, moves: db.moves.filter(m => m.date.startsWith(pr)), locked: locked(p.ym),
+      ots: db.ots.filter(o => o.status === '申請中' || o.date.startsWith(pr)), notices: db.notices }; },
     adminSaveStaff: p => {
       const s = db.staff.find(x => x.row === p.row);
       if (s) Object.assign(s, { name: p.name, stores: p.stores, status: p.unlink && p.status !== '停止' ? '未登録' : p.status, role: p.role, mover: !!p.mover }, p.unlink ? { userId: '', lineName: '' } : {});
